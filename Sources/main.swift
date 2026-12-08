@@ -22,6 +22,20 @@ struct MeetingRecord: Codable, Identifiable {
     var lastLatency: Double
 }
 
+private enum MeetingLanguage: String, CaseIterable {
+    case russian = "ru"
+    case english = "en"
+    case automatic = "auto"
+
+    var title: String {
+        switch self {
+        case .russian: return "Русский"
+        case .english: return "Английский"
+        case .automatic: return "Автоопределение"
+        }
+    }
+}
+
 enum MeetingArchive {
     static var directory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -91,6 +105,11 @@ enum MeetingArchive {
     private var others: Transcriber?
     private var audioRecorder: MeetingAudioRecorder?
     @Published var audioRevision = 0
+    @Published fileprivate var meetingLanguage = UserDefaults.standard
+        .string(forKey:"MeetingCopilotLanguage")
+        .flatMap(MeetingLanguage.init(rawValue:)) ?? .russian {
+        didSet { UserDefaults.standard.set(meetingLanguage.rawValue, forKey:"MeetingCopilotLanguage") }
+    }
     private var sessionStarted = Date()
     @Published var sessionTitle = "Новая встреча"
     @Published var showSettings = false
@@ -218,6 +237,7 @@ enum MeetingArchive {
         starting = true
         let currentMeeting = selectedID
         status = "Подключение…"
+        let language = meetingLanguage.rawValue
         let t1 = Transcriber(label: "Я")
         let t2 = Transcriber(label: "Другие")
 
@@ -227,7 +247,7 @@ enum MeetingArchive {
         t2.onError = { [weak self] s in Task { @MainActor in self?.status = "Системный звук: \(s)" } }
         self.mine = t1; self.others = t2
         Task {
-            do { try t1.connect(); try t2.connect() } catch { self.starting = false; self.status = "MLX Whisper: \(error.localizedDescription)"; return }
+            do { try t1.connect(language:language); try t2.connect(language:language) } catch { self.starting = false; self.status = "MLX Whisper: \(error.localizedDescription)"; return }
             guard let meetingID = currentMeeting else {
                 starting = false
                 status = "Сначала создайте встречу"
@@ -256,7 +276,7 @@ enum MeetingArchive {
                 try await sys.start()
                 active = true
                 starting = false
-                status = "Идёт транскрипция (Я / Другие)"
+                status = "Идёт запись аудио и транскрипция"
             } catch {
                 starting = false
                 status = "Ошибка доступа или захвата: \(error.localizedDescription)"
@@ -502,7 +522,7 @@ final class Transcriber: @unchecked Sendable {
     private var running = false
     private let workspace = FileManager.default.temporaryDirectory.appendingPathComponent("copilot-\(UUID().uuidString)")
     init(label: String) { self.label=label }
-    func connect() throws {
+    func connect(language: String) throws {
         try FileManager.default.createDirectory(at:workspace,withIntermediateDirectories:true)
         let p = Process()
         let env = ProcessInfo.processInfo.environment
@@ -511,6 +531,7 @@ final class Transcriber: @unchecked Sendable {
         p.executableURL = URL(fileURLWithPath:py)
         // Finder-launched apps do not inherit Homebrew PATH from the interactive shell.
         var workerEnvironment = env
+        workerEnvironment["MEETING_COPILOT_LANGUAGE"] = language
         workerEnvironment["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:" + (env["PATH"] ?? "")
         p.environment = workerEnvironment
         p.arguments = ["-u",worker]
@@ -858,6 +879,13 @@ struct DashboardView:View {
                     .help(state.exportFolderLabel)
             }
             Divider().overlay(.white.opacity(0.1))
+            Picker("Язык созвона", selection:$state.meetingLanguage) {
+                ForEach(MeetingLanguage.allCases, id:\.self) { language in
+                    Text(language.title).tag(language)
+                }
+            }
+            .disabled(state.active || state.starting)
+            .help("Выбранный язык используется для новых записей")
             VStack(alignment:.leading,spacing:8) {
                 Text("ПОДКЛЮЧЕНИЯ").font(.system(size:10,weight:.bold)).tracking(1.5).foregroundStyle(Palette.secondary)
                 connectionLabel("MLX Whisper",icon:"waveform.path",color:Palette.accent)

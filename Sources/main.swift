@@ -45,8 +45,20 @@ enum MeetingArchive {
         directory.appendingPathComponent("Recordings",isDirectory:true)
             .appendingPathComponent(id.uuidString,isDirectory:true)
     }
-    static func audioURL(_ id: UUID, channel: String) -> URL {
+    /// Single stereo recording: left = microphone, right = system sound.
+    static func audioURL(_ id: UUID) -> URL {
+        audioDirectory(id).appendingPathComponent("meeting.wav")
+    }
+    /// Separate per-channel files written by versions before 0.5.
+    static func legacyAudioURL(_ id: UUID, channel: String) -> URL {
         audioDirectory(id).appendingPathComponent(channel + ".wav")
+    }
+    /// Every recording file that exists for the meeting, with a label for export.
+    static func recordings(_ id: UUID) -> [(url: URL, label: String)] {
+        [(audioURL(id), "Запись"),
+         (legacyAudioURL(id, channel:"microphone"), "Микрофон"),
+         (legacyAudioURL(id, channel:"system"), "Собеседники")]
+            .filter { FileManager.default.fileExists(atPath:$0.0.path) }
     }
     static func write(_ meeting: MeetingRecord) throws {
         try FileManager.default.createDirectory(at:directory, withIntermediateDirectories:true)
@@ -58,7 +70,7 @@ enum MeetingArchive {
     static func delete(_ id: UUID) throws {
         let url = directory.appendingPathComponent(id.uuidString + ".json")
         try FileManager.default.removeItem(at:url)
-        // Keep meeting JSON and its two audio tracks in the same lifecycle.
+        // Keep meeting JSON and its audio recording in the same lifecycle.
         let audio = audioDirectory(id)
         if FileManager.default.fileExists(atPath:audio.path) {
             try FileManager.default.removeItem(at:audio)
@@ -305,18 +317,13 @@ enum MeetingArchive {
         status = "Остановлено"
         persist()
     }
-    var hasMicrophoneRecording: Bool {
+    var hasRecording: Bool {
         guard let id = selectedID else { return false }
-        return FileManager.default.fileExists(atPath:MeetingArchive.audioURL(id,channel:"microphone").path)
+        return !MeetingArchive.recordings(id).isEmpty
     }
-    var hasSystemRecording: Bool {
-        guard let id = selectedID else { return false }
-        return FileManager.default.fileExists(atPath:MeetingArchive.audioURL(id,channel:"system").path)
-    }
-    func openRecording(_ channel:String) {
+    func openRecording() {
         guard !active, !starting, let id = selectedID else { return }
-        let file = MeetingArchive.audioURL(id,channel:channel)
-        guard FileManager.default.fileExists(atPath:file.path) else {
+        guard let file = MeetingArchive.recordings(id).first?.url else {
             status = "Запись не найдена для выбранной встречи"
             return
         }
@@ -333,10 +340,7 @@ enum MeetingArchive {
     }
     func exportAudio() {
         guard !active, !starting, let id = selectedID else { return }
-        let sources = [
-            ("microphone","Микрофон"),
-            ("system","Собеседники")
-        ].filter { FileManager.default.fileExists(atPath:MeetingArchive.audioURL(id,channel:$0.0).path) }
+        let sources = MeetingArchive.recordings(id)
         guard !sources.isEmpty else {
             status = "Для этой встречи нет аудиозаписи"
             return
@@ -353,8 +357,7 @@ enum MeetingArchive {
 
         let base = String(suggestedExportName().dropLast(4))
         do {
-            for (key,label) in sources {
-                let source = MeetingArchive.audioURL(id,channel:key)
+            for (source,label) in sources {
                 let dest = directory.appendingPathComponent(base + " — " + label + ".wav")
                 // Do not silently overwrite an existing export.
                 if FileManager.default.fileExists(atPath:dest.path) {
@@ -932,14 +935,12 @@ struct DashboardView:View {
             Menu {
                 Button("Экспорт транскрипта (TXT)",systemImage:"doc.text") { state.save() }
                 Button("Экспорт аудио (WAV)",systemImage:"square.and.arrow.down") { state.exportAudio() }
-                    .disabled(state.active || state.starting || !(state.hasMicrophoneRecording || state.hasSystemRecording))
+                    .disabled(state.active || state.starting || !state.hasRecording)
                 Divider()
-                Button("Прослушать микрофон",systemImage:"mic") { state.openRecording("microphone") }
-                    .disabled(state.active || state.starting || !state.hasMicrophoneRecording)
-                Button("Прослушать собеседников",systemImage:"speaker.wave.2") { state.openRecording("system") }
-                    .disabled(state.active || state.starting || !state.hasSystemRecording)
+                Button("Прослушать запись",systemImage:"speaker.wave.2") { state.openRecording() }
+                    .disabled(state.active || state.starting || !state.hasRecording)
                 Button("Показать аудио в Finder",systemImage:"folder") { state.showRecordingFolder() }
-                    .disabled(state.active || state.starting || !(state.hasMicrophoneRecording || state.hasSystemRecording))
+                    .disabled(state.active || state.starting || !state.hasRecording)
             } label: {
                 Label("Экспорт и аудио",systemImage:"square.and.arrow.up")
             }.menuStyle(.borderedButton)
@@ -986,7 +987,7 @@ struct DashboardView:View {
             }
             HStack(spacing:8) {
                 Image(systemName:"lock.shield").foregroundStyle(Palette.accent)
-                Text("Микрофон и собеседники записываются локально в отдельные WAV-файлы")
+                Text("Микрофон и собеседники записываются локально в один WAV (слева — вы, справа — собеседники)")
                     .font(.system(size:11)).foregroundStyle(Palette.secondary)
                 Spacer()
             }.padding(15).background(Palette.panel)

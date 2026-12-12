@@ -20,7 +20,8 @@ Transcript and microphone audio are processed locally in short chunks; text is s
 
 ## Capabilities / limitations
 
-- Separate **Я** (mic) and **Другие** (system sound); not full speaker diarization.
+- Separate **Я** (mic) and **Другие** (system sound) for transcription; not full speaker diarization.
+- Audio is saved as one stereo WAV per meeting (`meeting.wav`, 24 kHz 16-bit): left channel = microphone, right = system sound. Older meetings keep their separate `microphone.wav` / `system.wav`.
 - Resizable visible window; it **will appear** in screen sharing like a normal app.
 - Transcript export as text, suggestions and question field, token / request / latency stats.
 - MLX Whisper segments are ~5 seconds; real-time speed and quality depend on the Mac.
